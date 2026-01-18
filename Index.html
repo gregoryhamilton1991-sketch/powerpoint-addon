@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8" />
+    <meta http-equiv="X-UA-Compatible" content="IE=Edge" />
+    <title>PowerPoint Slide Navigator</title>
+    <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
+    <style>
+        body {
+            margin: 0;
+            padding: 20px;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            min-height: 100vh;
+        }
+        .container {
+            max-width: 400px;
+            margin: 0 auto;
+        }
+        h1 {
+            font-size: 24px;
+            margin-bottom: 10px;
+        }
+        .status {
+            background: rgba(255,255,255,0.1);
+            padding: 15px;
+            border-radius: 10px;
+            margin: 20px 0;
+        }
+        button {
+            background: white;
+            color: #667eea;
+            border: none;
+            padding: 12px 24px;
+            border-radius: 8px;
+            font-weight: 600;
+            cursor: pointer;
+            margin: 5px;
+            transition: transform 0.2s;
+        }
+        button:hover {
+            transform: scale(1.05);
+        }
+        button:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+        .slide-info {
+            font-size: 48px;
+            text-align: center;
+            margin: 30px 0;
+            font-weight: bold;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>🎯 PowerPoint Slide Navigator</h1>
+        <p>Sync your slides with Taskade widget</p>
+
+        <div class="status">
+            <div><strong>Status:</strong> <span id="status">Initializing...</span></div>
+            <div><strong>Presentation:</strong> <span id="presentation-name">-</span></div>
+        </div>
+
+        <div class="slide-info">
+            <span id="current-slide">-</span> / <span id="total-slides">-</span>
+        </div>
+
+        <div style="text-align: center;">
+            <button onclick="startSync()" id="start-btn">▶ Start Sync</button>
+            <button onclick="stopSync()" id="stop-btn" disabled>⏸ Stop Sync</button>
+        </div>
+    </div>
+
+    <script>
+        const WEBHOOK_URL = 'https://api.taskade.com/v1/automations/01KF8BZ2KAMCRT6BW6ZC0ED0G9/trigger';
+        
+        let syncInterval = null;
+        let lastSlideIndex = -1;
+        let presentationName = '';
+
+        Office.onReady((info) => {
+            if (info.host === Office.HostType.PowerPoint) {
+                document.getElementById('status').textContent = 'Ready';
+                initializePowerPoint();
+            }
+        });
+
+        async function initializePowerPoint() {
+            try {
+                await PowerPoint.run(async (context) => {
+                    const slides = context.presentation.slides;
+                    slides.load('items');
+                    await context.sync();
+                    
+                    const totalSlides = slides.items.length;
+                    document.getElementById('total-slides').textContent = totalSlides;
+                    presentationName = 'Presentation';
+                    document.getElementById('presentation-name').textContent = presentationName;
+                });
+                
+                updateCurrentSlide();
+            } catch (error) {
+                console.error('Error initializing:', error);
+                document.getElementById('status').textContent = 'Error: ' + error.message;
+            }
+        }
+
+        async function updateCurrentSlide() {
+            try {
+                await PowerPoint.run(async (context) => {
+                    const currentSlide = context.presentation.getSelectedSlides();
+                    currentSlide.load('items');
+                    await context.sync();
+                    
+                    if (currentSlide.items.length > 0) {
+                        const slideIndex = currentSlide.items[0].id;
+                        const slides = context.presentation.slides;
+                        slides.load('items');
+                        await context.sync();
+                        
+                        let currentIndex = 1;
+                        for (let i = 0; i < slides.items.length; i++) {
+                            if (slides.items[i].id === slideIndex) {
+                                currentIndex = i + 1;
+                                break;
+                            }
+                        }
+                        
+                        document.getElementById('current-slide').textContent = currentIndex;
+                        
+                        if (currentIndex !== lastSlideIndex) {
+                            lastSlideIndex = currentIndex;
+                            await sendToWebhook(currentIndex, slides.items.length, 'slide_change');
+                        }
+                    }
+                });
+            } catch (error) {
+                console.error('Error updating slide:', error);
+            }
+        }
+
+        async function sendToWebhook(currentSlide, totalSlides, action) {
+            const payload = {
+                currentSlide: currentSlide,
+                totalSlides: totalSlides,
+                presentationName: presentationName,
+                action: action,
+                timestamp: new Date().toISOString()
+            };
+
+            try {
+                const response = await fetch(WEBHOOK_URL, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify(payload)
+                });
+
+                if (response.ok) {
+                    console.log('Synced:', payload);
+                    document.getElementById('status').textContent = '✓ Synced';
+                } else {
+                    console.error('Sync failed:', response.statusText);
+                    document.getElementById('status').textContent = '✗ Sync Failed';
+                }
+            } catch (error) {
+                console.error('Webhook error:', error);
+                document.getElementById('status').textContent = '✗ Connection Error';
+            }
+        }
+
+        function startSync() {
+            if (syncInterval) return;
+            
+            document.getElementById('start-btn').disabled = true;
+            document.getElementById('stop-btn').disabled = false;
+            document.getElementById('status').textContent = 'Syncing...';
+            
+            PowerPoint.run(async (context) => {
+                const slides = context.presentation.slides;
+                slides.load('items');
+                await context.sync();
+                await sendToWebhook(lastSlideIndex, slides.items.length, 'presentation_start');
+            });
+            
+            syncInterval = setInterval(updateCurrentSlide, 500);
+        }
+
+        function stopSync() {
+            if (syncInterval) {
+                clearInterval(syncInterval);
+                syncInterval = null;
+            }
+            
+            document.getElementById('start-btn').disabled = false;
+            document.getElementById('stop-btn').disabled = true;
+            document.getElementById('status').textContent = 'Stopped';
+        }
+    </script>
+</body>
+</html>
